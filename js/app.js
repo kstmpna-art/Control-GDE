@@ -159,12 +159,52 @@ function parseFecha(dmy) {
   return new Date(parts[2], parts[1] - 1, parts[0]);
 }
 
+/* Resalta las coincidencias de la búsqueda dentro de un texto plano.
+   color: color de fondo del <mark>. Devuelve el texto escapado con <mark>. */
+function resaltar(texto, query, color) {
+  texto = texto || '';
+  var esc = String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  var q = (query || '').trim();
+  if (!q) return esc;
+  var qEsc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  try {
+    return esc.replace(new RegExp('(' + qEsc + ')', 'gi'), '<mark style="background:' + color + '; padding:0 2px; border-radius:2px;">$1</mark>');
+  } catch (e) {
+    return esc;
+  }
+}
+
+/* Indica si un valor coincide con la búsqueda (para resaltar inputs). */
+function matcheaValor(valor, query) {
+  var q = (query || '').trim().toLowerCase();
+  if (!q) return false;
+  return (valor || '').toLowerCase().indexOf(q) > -1;
+}
+
+/* Determina si la nota coincide con la búsqueda por un archivo interno.
+   Devuelve: 'nota' (archivo original), 'respuesta' (archivo de respuesta), o null. */
+function matchPorArchivo(n, query) {
+  var q = (query || '').trim().toLowerCase();
+  if (!q) return null;
+  if ((n.archivoNombre || '').toLowerCase().indexOf(q) > -1) return 'nota';
+  var porResp = (n.destinatarios || []).some(function (d) {
+    return (d.archivoNombre || '').toLowerCase().indexOf(q) > -1;
+  });
+  return porResp ? 'respuesta' : null;
+}
+
 function filteredRegistros() {
   var t = state.filterText.toLowerCase();
   var filtered = registros.filter(function (n) {
     var matchText = !t || (n.numero || '').toLowerCase().indexOf(t) > -1 ||
       (n.referencia || '').toLowerCase().indexOf(t) > -1 ||
-      (n.observaciones || '').toLowerCase().indexOf(t) > -1;
+      (n.observaciones || '').toLowerCase().indexOf(t) > -1 ||
+      (n.archivoNombre || '').toLowerCase().indexOf(t) > -1 ||
+      (n.destinatarios || []).some(function (d) {
+        return (d.archivoNombre || '').toLowerCase().indexOf(t) > -1 ||
+          (d.nombre || '').toLowerCase().indexOf(t) > -1 ||
+          (d.dependencia || '').toLowerCase().indexOf(t) > -1;
+      });
     var matchEstado = state.filterEstado === 'todos' || n.estado === state.filterEstado;
     if (state.filterArchivos) {
       var tieneArchivo = n.archivoUrl || (n.destinatarios || []).some(function (d) { return d.archivoUrl; });
@@ -292,7 +332,7 @@ function listHtml() {
     (n.destinatarios || []).forEach(function (d) { if (d.archivoUrl) totalArchivos++; });
   });
   html += '<div class="toolbar">';
-  html += '<input type="text" id="search-input" placeholder="Buscar por número, asunto u observaciones" value="' + state.filterText + '">';
+  html += '<input type="text" id="search-input" placeholder="Buscar por número, asunto, nombre de archivo o destinatario" value="' + state.filterText + '">';
   html += '<select id="estado-filter">';
   ['todos', 'pendiente', 'espera', 'cumplido', 'tomado', 'firmado', 'finalizado', 'en_tramite', 'dir:Entrada', 'dir:Salida', 'dir:Expediente'].forEach(function (e) {
     var label, selected;
@@ -396,7 +436,13 @@ function tableHtml() {
     var rowBg = n.direccion === 'Expediente' ? '#FFE082' : (n.estado === 'cumplido' ? 'var(--green-bg)' : (n.estado === 'espera' ? 'var(--coral-bg)' : ''));
     var rowStyle = rowBg ? ' style="background:' + rowBg + ';"' : '';
     html += '<tr class="note-row" data-id="' + n.id + '"' + rowStyle + '>';
-    html += '<td>' + n.numero + '</td>';
+    var matchArchivo = state.filterText ? matchPorArchivo(n, state.filterText) : null;
+    var iconoArchivo = matchArchivo === 'nota'
+      ? ' <span title="Hay un archivo con ese nombre" style="color:#E65100; font-size:13px; cursor:help;">&#128196;</span>'
+      : matchArchivo === 'respuesta'
+      ? ' <span title="Hay un archivo de respuesta con ese nombre" style="color:#AD1457; font-size:13px; cursor:help;">&#128206;</span>'
+      : '';
+    html += '<td>' + n.numero + iconoArchivo + '</td>';
     html += '<td style="color:var(--ink-soft);">' + n.fecha + '</td>';
     html += '<td><select class="direccion-rapido" data-id="' + n.id + '" style="height:26px; border:1px solid var(--border); border-radius:5px; padding:2px 4px; font-size:11.5px; font-family:inherit; background:' + dirBg + '; color:' + dirColor + ';"><option value="Entrada"' + (n.direccion === 'Entrada' ? ' selected' : '') + '>Entrada</option><option value="Salida"' + (n.direccion === 'Salida' ? ' selected' : '') + '>Salida</option><option value="Expediente"' + (n.direccion === 'Expediente' ? ' selected' : '') + '>Expediente</option></select></td>';
     html += '<td>' + (n.referencia || '') + '</td>';
@@ -435,6 +481,11 @@ function detailHtml() {
   var st = estadoInfo(n.estado);
   var contestaron = n.destinatarios.filter(function (d) { return d.estado === 'cumplido'; }).length;
 
+  // Colores y query para resaltar coincidencias de búsqueda
+  var Q = (state.filterText || '').trim();
+  var C_NOTA = '#FFF59D';   // amarillo: campos de la nota original
+  var C_RESP = '#F8BBD0';   // rosa: campos de respuesta / destinatario
+
   var dirBg = n.direccion === 'Salida' ? '#8E24AA' : n.direccion === 'Expediente' ? '#1565C0' : '#43A047';
   var dirColor = '#fff';
   var html = '<div style="display:flex; justify-content:space-between; align-items:center;">';
@@ -456,13 +507,13 @@ function detailHtml() {
   var esExp = n.direccion === 'Expediente';
   var estadosDisp = esExp ? ['tomado', 'finalizado', 'en_tramite'] : ['pendiente', 'espera', 'tomado', 'cumplido', 'firmado'];
   var opcionesEstado = estadosDisp.map(function(e) { return '<option value="' + e + '"' + (n.estado === e ? ' selected' : '') + '>' + estadoInfo(e).label + '</option>'; }).join('');
-  html += '<div class="detail-header"><div><p class="detail-label">Nota Nº</p><input type="text" id="det-numero" value="' + (n.numero || '') + '" style="border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-family:inherit; font-size:17px; font-weight:700; width:320px;"></div><div style="display:flex; gap:8px; align-items:center;"><select id="det-direccion" style="height:30px; border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; background:' + dirBg + '; color:' + dirColor + ';"><option value="Entrada"' + (n.direccion === 'Entrada' ? ' selected' : '') + '>Entrada</option><option value="Salida"' + (n.direccion === 'Salida' ? ' selected' : '') + '>Salida</option><option value="Expediente"' + (n.direccion === 'Expediente' ? ' selected' : '') + '>Expediente</option></select><select id="det-estado" style="height:30px; border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; background:' + (st.cls === 'badge-pendiente' ? 'var(--amber-bg)' : st.cls === 'badge-espera' ? 'var(--coral-bg)' : st.cls === 'badge-cumplido' ? 'var(--green-bg)' : st.cls === 'badge-firmado' ? '#E0F2F1' : st.cls === 'badge-finalizado' ? '#E8F5E9' : st.cls === 'badge-en-tramite' ? '#FFEBEE' : 'var(--indigo-bg)') + '; color:' + (st.cls === 'badge-pendiente' ? 'var(--amber)' : st.cls === 'badge-espera' ? 'var(--coral)' : st.cls === 'badge-cumplido' ? 'var(--green)' : st.cls === 'badge-firmado' ? '#00695C' : st.cls === 'badge-finalizado' ? '#2E7D32' : st.cls === 'badge-en-tramite' ? '#C62828' : 'var(--indigo)') + ';">' + opcionesEstado + '</select></div></div>';
+  html += '<div class="detail-header"><div><p class="detail-label">Nota Nº</p><input type="text" id="det-numero" value="' + (n.numero || '') + '" style="border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-family:inherit; font-size:17px; font-weight:700; width:320px;' + (matcheaValor(n.numero, Q) ? ' background:' + C_NOTA + ';' : '') + '"></div><div style="display:flex; gap:8px; align-items:center;"><select id="det-direccion" style="height:30px; border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; background:' + dirBg + '; color:' + dirColor + ';"><option value="Entrada"' + (n.direccion === 'Entrada' ? ' selected' : '') + '>Entrada</option><option value="Salida"' + (n.direccion === 'Salida' ? ' selected' : '') + '>Salida</option><option value="Expediente"' + (n.direccion === 'Expediente' ? ' selected' : '') + '>Expediente</option></select><select id="det-estado" style="height:30px; border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; background:' + (st.cls === 'badge-pendiente' ? 'var(--amber-bg)' : st.cls === 'badge-espera' ? 'var(--coral-bg)' : st.cls === 'badge-cumplido' ? 'var(--green-bg)' : st.cls === 'badge-firmado' ? '#E0F2F1' : st.cls === 'badge-finalizado' ? '#E8F5E9' : st.cls === 'badge-en-tramite' ? '#FFEBEE' : 'var(--indigo-bg)') + '; color:' + (st.cls === 'badge-pendiente' ? 'var(--amber)' : st.cls === 'badge-espera' ? 'var(--coral)' : st.cls === 'badge-cumplido' ? 'var(--green)' : st.cls === 'badge-firmado' ? '#00695C' : st.cls === 'badge-finalizado' ? '#2E7D32' : st.cls === 'badge-en-tramite' ? '#C62828' : 'var(--indigo)') + ';">' + opcionesEstado + '</select></div></div>';
   html += '<table class="detail-table">';
-  html += '<tr><td>Referencia</td><td><div id="det-referencia" class="ref-readonly" title="Doble clic para editar">' + (n.referencia || '—') + '</div></td></tr>';
+  html += '<tr><td>Referencia</td><td><div id="det-referencia" class="ref-readonly" title="Doble clic para editar">' + (n.referencia ? resaltar(n.referencia, Q, C_NOTA) : '—') + '</div></td></tr>';
   html += '<tr><td>Fecha</td><td><input type="date" id="det-fecha" value="' + dmyToIso(n.fecha) + '" style="border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px;"></td></tr>';
   html += '<tr><td>Vence respuesta</td><td><input type="date" id="det-fechalimite" value="' + dmyToIso(n.fechaLimite) + '" style="border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:13px;">' + (n.diasVence !== null && n.fechaLimite ? ' <span class="vence-danger">(' + n.diasVence + ' días)</span>' : '') + '</td></tr>';
   if (n.archivoUrl) {
-    html += '<tr><td>Archivo original</td><td><a class="file-link" href="' + n.archivoUrl + '" target="_blank">Ver archivo</a></td></tr>';
+    html += '<tr><td>Archivo original</td><td><a class="file-link" href="' + n.archivoUrl + '" target="_blank">' + (n.archivoNombre ? resaltar(n.archivoNombre, Q, C_NOTA) : 'Ver archivo') + '</a></td></tr>';
   }
   html += '</table></div>';
 
@@ -515,13 +566,16 @@ function detailHtml() {
     var ds = estadoInfo(d.estado);
     html += '<div class="dest-row">';
     html += '<div style="display:flex; gap:8px; align-items:center;">';
-    html += '<input type="text" class="dest-nombre-input" data-id="' + d.id + '" value="' + (d.nombre || '').replace(/"/g, '&quot;') + '" style="border:1px solid var(--border); border-radius:4px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; width:220px;">';
-    html += '<input type="text" class="dest-dep-input" data-id="' + d.id + '" value="' + (d.dependencia || '').replace(/"/g, '&quot;') + '" style="border:1px solid var(--border); border-radius:4px; padding:4px 8px; font-family:inherit; font-size:12px; width:120px;">';
+    html += '<input type="text" class="dest-nombre-input" data-id="' + d.id + '" value="' + (d.nombre || '').replace(/"/g, '&quot;') + '" style="border:1px solid var(--border); border-radius:4px; padding:4px 8px; font-family:inherit; font-size:13px; font-weight:600; width:220px;' + (matcheaValor(d.nombre, Q) ? ' background:' + C_RESP + ';' : '') + '">';
+    html += '<input type="text" class="dest-dep-input" data-id="' + d.id + '" value="' + (d.dependencia || '').replace(/"/g, '&quot;') + '" style="border:1px solid var(--border); border-radius:4px; padding:4px 8px; font-family:inherit; font-size:12px; width:120px;' + (matcheaValor(d.dependencia, Q) ? ' background:' + C_RESP + ';' : '') + '">';
     html += '</div>';
     html += '<div style="display:flex; align-items:center; gap:10px;">';
     if (d.estado === 'cumplido') {
       html += '<input type="date" class="dest-fecha-resp-input" data-id="' + d.id + '" value="' + dmyToIso(d.fechaRespuesta) + '" style="border:1px solid var(--border); border-radius:4px; padding:3px 6px; font-family:inherit; font-size:12px; width:130px;">';
-      html += '<a class="file-link" href="' + (d.archivoUrl || '#') + '" target="_blank">Ver respuesta</a>';
+      html += '<a class="file-link" href="' + (d.archivoUrl || '#') + '" target="_blank">' + (d.archivoNombre ? resaltar(d.archivoNombre, Q, C_RESP) : 'Ver respuesta') + '</a>';
+      if (d.archivoUrl) {
+        html += '<button class="btn-secondary quitar-resp-btn" data-id="' + d.id + '" style="padding:3px 8px; font-size:11px; color:#C62828; border-color:#C62828;" title="Quitar solo el archivo de respuesta (vuelve a pendiente)">&#10005; Quitar adjunto</button>';
+      }
     } else {
       html += '<input type="file" style="display:none;" class="dest-file-input" data-id="' + d.id + '">';
       html += '<button class="btn-secondary attach-btn" data-id="' + d.id + '">Adjuntar respuesta</button>';
@@ -538,8 +592,13 @@ function detailHtml() {
   html += '<button class="btn-primary" id="save-dest-btn" style="padding:6px 12px;">Agregar</button>';
   html += '<button class="btn-secondary" id="cancel-dest-btn" style="padding:6px 12px;">Cancelar</button>';
   html += '</div></div>';
-  html += '<button class="btn-secondary" id="add-dest-detail-btn" style="margin-top:10px;">+ Agregar destinatario</button>';
-  html += '<div class="card"><label style="font-size:12.5px; color:var(--ink-soft); font-weight:500; display:block; margin-bottom:6px;">Observaciones generales (se guarda automáticamente)</label><textarea id="obs-input">' + (n.observaciones || '') + '</textarea></div>';
+  html += '<div style="display:flex; gap:8px; align-items:center; margin-top:10px;">';
+  if (n.archivoUrl) {
+    html += '<button class="btn-secondary" id="extraer-dest-btn" title="Lee el PDF en Drive e intenta detectar la sección de destinatarios (OCR)">Extraer destinatarios del PDF</button>';
+  }
+  html += '<button class="btn-secondary" id="add-dest-detail-btn">+ Agregar destinatario</button>';
+  html += '</div>';
+  html += '<div class="card"><label style="font-size:12.5px; color:var(--ink-soft); font-weight:500; display:block; margin-bottom:6px;">Observaciones generales (se guarda automáticamente)</label><textarea id="obs-input"' + (matcheaValor(n.observaciones, Q) ? ' style="background:' + C_NOTA + ';"' : '') + '>' + (n.observaciones || '') + '</textarea></div>';
   return html;
 }
 
@@ -562,12 +621,56 @@ async function extraerTextoPDF(file) {
     for (var i = 1; i <= pdf.numPages; i++) {
       var page = await pdf.getPage(i);
       var content = await page.getTextContent();
-      texto += content.items.map(function (it) { return it.str; }).join(' ') + '\n';
+      texto += lineasDePagina_(content.items) + '\n';
     }
     return texto;
   } catch (e) {
     return '';
   }
+}
+
+/* Convierte los ítems de pdf.js en renglones reales.
+   Antes todo se unía con espacios y perdíamos los cortes de línea,
+   por lo que "Referencia:" casi nunca coincidía al inicio de un renglón. */
+function lineasDePagina_(items) {
+  if (!items || items.length === 0) return '';
+  var i, it;
+  var grupos = [];
+  var actual = null;
+
+  // 1) Si pdf.js marca el fin de cada renglón (hasEOL), usamos eso.
+  var usaEOL = false;
+  for (i = 0; i < items.length; i++) {
+    if (items[i].hasEOL) { usaEOL = true; break; }
+  }
+
+  if (usaEOL) {
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      if (actual === null) { actual = []; grupos.push(actual); }
+      if (it.str) actual.push(it.str);
+      if (it.hasEOL) actual = null;
+    }
+  } else {
+    // 2) Si no, agrupamos por coordenada Y (mismo renglón = misma altura).
+    var lastY = null;
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      var y = (it.transform && typeof it.transform[5] === 'number') ? it.transform[5] : null;
+      if (actual === null || (y !== null && lastY !== null && Math.abs(y - lastY) > 2)) {
+        actual = [];
+        grupos.push(actual);
+      }
+      if (it.str) actual.push(it.str);
+      if (y !== null) lastY = y;
+    }
+  }
+
+  // Descartamos grupos vacíos (artefactos) para no inventar líneas en blanco.
+  return grupos
+    .filter(function (g) { return g.length > 0; })
+    .map(function (g) { return g.join(' '); })
+    .join('\n');
 }
 
 function parsearTextoFrontend(texto) {
@@ -591,18 +694,30 @@ function parsearTextoFrontend(texto) {
 
   var capturando = false;
   var refLineas = [];
+  var vaciasSeguidas = 0;
   for (var i = 0; i < lineas.length; i++) {
     var lin = lineas[i].trim();
     if (/^Referencia\s*:/i.test(lin) || /^Asunto\s*:/i.test(lin)) {
       capturando = true;
+      vaciasSeguidas = 0;
       var despues = lin.replace(/^Referencia\s*:\s*/i, '').replace(/^Asunto\s*:\s*/i, '').trim();
       if (despues) refLineas.push(despues);
       continue;
     }
     if (capturando) {
       if (/^A\s*:/i.test(lin) || /^Con Copia/i.test(lin) || /^De mi/i.test(lin)) break;
-      if (lin === '') break;
+      if (lin === '') {
+        // Si ya capturamos texto, el bloque terminó (como hasta ahora).
+        // Si todavía no capturamos nada, toleramos renglones en blanco
+        // por si el valor viene más abajo.
+        if (refLineas.length > 0) break;
+        vaciasSeguidas++;
+        if (vaciasSeguidas > 2) break;
+        continue;
+      }
+      vaciasSeguidas = 0;
       refLineas.push(lin);
+      if (refLineas.length >= 8) break; // tope de seguridad
     }
   }
   if (refLineas.length > 0) {
@@ -855,6 +970,39 @@ function bindEvents() {
       });
     });
 
+    // Botón Extraer destinatarios del PDF (OCR bajo demanda)
+    var extraerDestBtn = document.getElementById('extraer-dest-btn');
+    if (extraerDestBtn) {
+      extraerDestBtn.addEventListener('click', async function () {
+        var n = registros.find(function (x) { return x.id === state.selectedId; });
+        if (!n || !n.archivoUrl) { showToast('Este registro no tiene archivo adjunto'); return; }
+        if (!confirm('Se leerá el archivo en Drive para detectar destinatarios (puede tardar unos segundos).\n\nLos destinatarios existentes no se modifican ni se duplican.\n\n¿Continuar?')) return;
+        extraerDestBtn.disabled = true;
+        extraerDestBtn.textContent = 'Leyendo PDF...';
+        try {
+          var res = await apiPost('extraerYActualizar', { notaId: n.id });
+          if (res && res.ok) {
+            var agregados = res.destinatariosAgregados || 0;
+            showToast(agregados > 0
+              ? 'Destinatarios extraídos: ' + agregados + ' nuevo(s)'
+              : 'No se detectaron destinatarios nuevos');
+            if (res.aviso) showToast(res.aviso);
+            await cargarRegistros();
+            state.view = 'detail';
+            render();
+          } else {
+            showToast('Error: ' + ((res && res.error) || 'No se pudo extraer'));
+            extraerDestBtn.disabled = false;
+            extraerDestBtn.textContent = 'Extraer destinatarios del PDF';
+          }
+        } catch (e) {
+          showToast('Error: ' + e.message);
+          extraerDestBtn.disabled = false;
+          extraerDestBtn.textContent = 'Extraer destinatarios del PDF';
+        }
+      });
+    }
+
     // Link a nota vinculada (clickeable)
     document.querySelectorAll('.nota-vinculada-link').forEach(function (el) {
       el.addEventListener('click', function () {
@@ -880,6 +1028,21 @@ function bindEvents() {
       btn.addEventListener('click', function () {
         var input = document.querySelector('.dest-file-input[data-id="' + btn.getAttribute('data-id') + '"]');
         input.click();
+      });
+    });
+    document.querySelectorAll('.quitar-resp-btn').forEach(function (btn) {
+      btn.addEventListener('click', async function (e) {
+        e.stopPropagation();
+        if (!confirm('¿Quitar el archivo de respuesta?\n\nEl destinatario volverá a estado Pendiente y podrás adjuntar otro.')) return;
+        var destId = btn.getAttribute('data-id');
+        try {
+          showToast('Quitando adjunto...');
+          await apiPost('quitarRespuestaDestinatario', { destinatarioId: destId });
+          showToast('Adjunto quitado');
+          await cargarRegistros();
+          state.view = 'detail';
+          render();
+        } catch (err) { showToast('Error: ' + err.message); }
       });
     });
     document.querySelectorAll('.dest-file-input').forEach(function (input) {
@@ -1120,46 +1283,77 @@ async function handleQuickFiles(fileList) {
   var procesados = 0;
   var errores = 0;
   var omitidos = 0;
-  for (var i = 0; i < total; i++) {
-    var file = files[i];
-    showToast('Procesando ' + (i + 1) + ' de ' + total + ': ' + file.name);
-    try {
-      var textoPDF = await extraerTextoPDF(file);
-      var datosExtraidos = parsearTextoFrontend(textoPDF);
-      await new Promise(function (resolve, reject) {
-        fileToBase64(file, async function (archivoData) {
-          try {
-            var res = await apiPost('crearRegistroDesdeArchivo', { archivo: archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', datosExtraidos: datosExtraidos });
-            if (res.duplicadoDrive) {
-              var fechaDup = new Date(res.archivoExistente.fecha).toLocaleDateString('es-AR');
-              if (!confirm('Ya existe un archivo llamado "' + file.name + '" en Drive (subido el ' + fechaDup + ').\n\n¿Desea reemplazarlo?')) {
-                omitidos++;
-                showToast('Omitido: ' + file.name);
-                resolve();
-                return;
-              }
-              res = await apiPost('crearRegistroDesdeArchivo', { archivo: archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', forzar: true, datosExtraidos: datosExtraidos });
-            }
-            if (res.duplicado) {
-              if (confirm('Ya existe un registro con el número ' + res.numero + '. ¿Desea reemplazarlo?')) {
-                await apiPost('eliminarRegistroPorNumero', { numero: res.numero });
-                showToast('Registro anterior eliminado, creando nuevo...');
-                await apiPost('crearRegistroDesdeArchivo', { archivo: archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', forzar: true, datosExtraidos: datosExtraidos });
-              } else {
-                showToast('Se omitió: ' + res.numero);
-              }
-            }
-            procesados++;
-            resolve();
-          } catch (e) {
-            errores++;
-            showToast('Error con ' + file.name + ': ' + e.message);
-            resolve();
-          }
+  if (total === 0) return;
+
+  var creados = 0;
+  showToast('Procesando 0 de ' + total);
+
+  // FASE A: extracción de texto + subida en paralelo (concurrencia 3).
+  // Los duplicados NO se resuelven acá: se guardan para la fase B,
+  // porque los confirm() bloquean y hay que resolverlos en orden.
+  var resultados = new Array(total);
+  var siguiente = 0;
+  async function trabajador() {
+    while (siguiente < total) {
+      var i = siguiente++;
+      var file = files[i];
+      try {
+        var textoPDF = await extraerTextoPDF(file);
+        var datosExtraidos = parsearTextoFrontend(textoPDF);
+        var archivoData = await new Promise(function (resolve) {
+          fileToBase64(file, resolve);
         });
-      });
+        var res = await apiPost('crearRegistroDesdeArchivo', { archivo: archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', datosExtraidos: datosExtraidos });
+        if (res.duplicadoDrive || res.duplicado) {
+          // Solo retenemos el base64 si hace falta reintentar.
+          resultados[i] = { file: file, archivoData: archivoData, datosExtraidos: datosExtraidos, res: res };
+        } else {
+          resultados[i] = { file: file, res: res };
+        }
+        creados++;
+      } catch (e) {
+        resultados[i] = { file: file, error: e.message };
+      }
+      showToast('Procesando ' + creados + ' de ' + total);
+    }
+  }
+  var trabajadores = [];
+  for (var w = 0; w < Math.min(3, total); w++) trabajadores.push(trabajador());
+  await Promise.all(trabajadores);
+
+  // FASE B: resolver duplicados en serie y en el mismo orden de siempre.
+  for (var i = 0; i < total; i++) {
+    var r = resultados[i];
+    if (!r) continue;
+    if (r.error) {
+      errores++;
+      showToast('Error con ' + r.file.name + ': ' + r.error);
+      continue;
+    }
+    try {
+      var res = r.res;
+      if (res.duplicadoDrive) {
+        var fechaDup = new Date(res.archivoExistente.fecha).toLocaleDateString('es-AR');
+        if (!confirm('Ya existe un archivo llamado "' + r.file.name + '" en Drive (subido el ' + fechaDup + ').\n\n¿Desea reemplazarlo?')) {
+          omitidos++;
+          showToast('Omitido: ' + r.file.name);
+          continue;
+        }
+        res = await apiPost('crearRegistroDesdeArchivo', { archivo: r.archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', forzar: true, datosExtraidos: r.datosExtraidos });
+      }
+      if (res.duplicado) {
+        if (confirm('Ya existe un registro con el número ' + res.numero + '. ¿Desea reemplazarlo?')) {
+          await apiPost('eliminarRegistroPorNumero', { numero: res.numero });
+          showToast('Registro anterior eliminado, creando nuevo...');
+          await apiPost('crearRegistroDesdeArchivo', { archivo: r.archivoData, direccion: 'Entrada', creadoPor: localStorage.getItem('usuario_nombre') || '', forzar: true, datosExtraidos: r.datosExtraidos });
+        } else {
+          showToast('Se omitió: ' + res.numero);
+        }
+      }
+      procesados++;
     } catch (e) {
       errores++;
+      showToast('Error con ' + r.file.name + ': ' + e.message);
     }
   }
   if (errores > 0) {
